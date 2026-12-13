@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test de faisabilité</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f766e">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#eef1f4;--fg:#1d2733;--mut:#566474;--card:#fff;--line:#cdd5dd;--ac:#0f766e;--ok:#15803d;--ko:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#10161c;--fg:#e6ebf0;--mut:#9aa7b4;--card:#18212a;--line:#2d3a47;--ac:#2dd4bf;--ok:#4ade80;--ko:#f87171}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:40rem;margin:0 auto;padding:1rem}
+h1{font-size:1.4rem;margin:.5rem 0}
+h2{font-size:1.05rem;margin:0 0 .5rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:1rem;margin:1rem 0}
+p,li{color:var(--mut);margin:.3rem 0}
+button,input,textarea{font:inherit;color:inherit}
+button{background:var(--ac);color:var(--bg);border:0;border-radius:6px;padding:.55rem .9rem;margin:.25rem .25rem .25rem 0;cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input[type=text],textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.5rem}
+textarea{min-height:9rem}
+.net{float:right;font-size:.85rem;padding:.15rem .6rem;border-radius:99px;border:1px solid var(--line)}
+.net[data-on=true]{color:var(--ok)}.net[data-on=false]{color:var(--ko)}
+.ok{color:var(--ok)}.ko{color:var(--ko)}
+ul{padding-left:1.1rem}
+</style>
+</head>
+<body>
+<main>
+<span id="net" class="net" role="status"></span>
+<h1>Test de faisabilité</h1>
+<p>Trois contrôles pour valider les choix techniques avant de construire l’application.</p>
+
+<section id="s1">
+<h2>Contrôle 1 : installation et fonctionnement hors ligne</h2>
+<ul id="c1"></ul>
+<button id="install" hidden>Installer l’application</button>
+<button id="persist">Demander le stockage persistant</button>
+<p>Sur iPhone : bouton Partager, puis « Sur l’écran d’accueil ». Ensuite, activez le mode avion et rouvrez l’application depuis l’écran d’accueil.</p>
+</section>
+
+<section id="s2">
+<h2>Contrôle 2 : transcription d’une photo, hors ligne</h2>
+<input id="img" type="file" accept="image/*">
+<div><button id="ocr">Transcrire la photo</button></div>
+<p id="status" role="status">Prêt.</p>
+<textarea id="result" placeholder="Le texte transcrit apparaîtra ici." aria-label="Texte transcrit"></textarea>
+<p>Faites d’abord un essai en ligne, puis un second en mode avion.</p>
+</section>
+
+<section id="s3">
+<h2>Contrôle 3 : lecture du Drive (internet requis)</h2>
+<label for="cid">Identifiant client Google (se termine par .apps.googleusercontent.com)</label>
+<input id="cid" type="text" autocomplete="off" spellcheck="false">
+<div><button id="drive">Lister mes 10 derniers fichiers</button></div>
+<p id="dstatus" role="status">Non connecté.</p>
+<ul id="files"></ul>
+<p>Accès en lecture seule : l’application ne peut rien modifier ni supprimer.</p>
+</section>
+</main>
+
+<script src="vendor/tesseract.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const abs = p => new URL(p, location.href).href;
+
+// Réseau
+function net(){ const on = navigator.onLine; $('#net').textContent = on ? 'En ligne' : 'Hors ligne'; $('#net').dataset.on = on; }
+addEventListener('online', net); addEventListener('offline', net); net();
+
+// Contrôle 1
+const li = (ok, txt) => `<li class="${ok ? 'ok' : 'ko'}">${ok ? 'Oui' : 'Non'} : ${txt}</li>`;
+async function check1(){
+  const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  let persisted = false;
+  try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; } catch(e){}
+  $('#c1').innerHTML = li(!!reg && !!navigator.serviceWorker.controller, 'le mode hors ligne est actif (rechargez la page une fois si c’est « Non »)')
+    + li(standalone, 'ouverte comme une application installée')
+    + li(persisted, 'stockage persistant accordé');
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(check1).catch(check1); else check1();
+let dp; addEventListener('beforeinstallprompt', e => { e.preventDefault(); dp = e; $('#install').hidden = false; });
+$('#install').onclick = async () => { if (dp) { dp.prompt(); await dp.userChoice; check1(); } };
+$('#persist').onclick = async () => { try { await navigator.storage.persist(); } catch(e){} check1(); };
+
+// Contrôle 2
+let worker;
+$('#ocr').onclick = async () => {
+  const f = $('#img').files[0];
+  if (!f) { $('#status').textContent = 'Choisissez d’abord une photo.'; return; }
+  const t0 = performance.now();
+  try {
+    if (!worker) {
+      worker = await Tesseract.createWorker('fra', 1, {
+        workerPath: abs('vendor/worker.min.js'),
+        corePath: abs('vendor/core'),
+        langPath: abs('vendor/lang'),
+        workerBlobURL: false,
+        logger: m => { $('#status').textContent = m.status + ' ' + Math.round((m.progress || 0) * 100) + ' %'; }
+      });
+    }
+    const { data } = await worker.recognize(f);
+    $('#result').value = data.text;
+    $('#status').textContent = 'Terminé en ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s, confiance ' + Math.round(data.confidence) + ' %.';
+  } catch (e) {
+    $('#status').textContent = 'Échec de la transcription : ' + (e.message || e);
+  }
+};
+
+// Contrôle 3
+try { $('#cid').value = localStorage.getItem('cid') || ''; } catch(e){}
+function loadGis(){
+  return new Promise((ok, ko) => {
+    if (window.google && google.accounts) return ok();
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client'; s.onload = ok; s.onerror = () => ko(new Error('Connexion internet requise.'));
+    document.head.appendChild(s);
+  });
+}
+$('#drive').onclick = async () => {
+  const cid = $('#cid').value.trim();
+  if (!cid) { $('#dstatus').textContent = 'Saisissez votre identifiant client Google.'; return; }
+  try { localStorage.setItem('cid', cid); } catch(e){}
+  try {
+    $('#dstatus').textContent = 'Connexion…';
+    await loadGis();
+    google.accounts.oauth2.initTokenClient({
+      client_id:1075085093989-nu4oo1asf91tddbeuqkt4aoouq294473.apps.googleusercontent.com,
+      scope: 'https://www.googleapis.com/auth/drive.readonly',
+      callback: async r => {
+        if (r.error) { $('#dstatus').textContent = 'Refusé : ' + r.error; return; }
+        const url = 'https://www.googleapis.com/drive/v3/files?pageSize=10&orderBy=modifiedTime%20desc&fields=files(name,mimeType)';
+        const res = await fetch(url, { headers: { Authorization: 'Bearer ' + r.access_token } });
+        const j = await res.json();
+        if (!res.ok) { $('#dstatus').textContent = 'Erreur Drive : ' + (j.error && j.error.message); return; }
+        $('#dstatus').textContent = 'Connecté : ' + j.files.length + ' fichiers lus.';
+        $('#files').innerHTML = j.files.map(x => '<li></li>').join('');
+        [...$('#files').children].forEach((el, i) => { el.textContent = j.files[i].name; });
+      }
+    }).requestAccessToken();
+  } catch (e) { $('#dstatus').textContent = 'Échec : ' + (e.message || e); }
+};
+</script>
+</body>
+</html>
